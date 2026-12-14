@@ -1,0 +1,10 @@
+version: 1
+accept:
+  - rule: ipv4-address-literals
+    file: README.md
+    line: 224
+    reason: 255.255.255.128 is the SVI subnet mask in the example definition; the SVI address on the line is an RFC 5737 documentation range
+  - rule: ipv4-address-literals
+    file: README.md
+    line: 225
+    reason: 255.255.255.128 is the SVI subnet mask in the example definition; the SVI address on the line is an RFC 5737 documentation range

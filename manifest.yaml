@@ -1,7 +1,8 @@
 manifestVersion: 1
 name: "@dougschaefer/cisco-ios-switch"
-version: "2026.07.17.1"
-description: "Manage a Cisco IOS switch (e.g. Catalyst 2960) over SSH after console bootstrap — capture running-config and device facts, run verification commands, and push idempotent baselines: secure-access hardening, SNMPv2c, and Layer-3/VLAN/access-port config. Shells out to OpenSSH; vault-resolved credentials; live reachability pre-flight check."
+version: "2026.12.14.1"
+description: "Manage a Cisco IOS switch (e.g. Catalyst 2960) over SSH after console bootstrap — capture running-config and device facts, run verification commands, and push idempotent baselines: secure-access hardening, SNMPv2c and SNMPv3 authPriv (dry-run by default), and Layer-3/VLAN/access-port config. Shells out to OpenSSH; vault-resolved credentials; live reachability pre-flight check."
+license: MIT
 repository: https://github.com/dougschaefer6/swamp-cisco-ios-switch
 additionalFiles:
   - README.md
@@ -16,3 +17,7 @@ labels:
   - snmp
 models:
   - cisco-ios-switch/switch.ts
+
+# Resolve models, workflows and skills relative to this manifest (repo-root layout).
+paths:
+  base: manifest

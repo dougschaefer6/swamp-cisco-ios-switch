@@ -32,18 +32,54 @@ export function baselineLines(g: CiscoIosGlobalArgs): string[] {
   return lines;
 }
 
-/** SNMPv2c lines from `globalArguments.snmp`. */
+/**
+ * SNMP lines from `globalArguments.snmp`: v2c communities, identity, and an
+ * optional SNMPv3 authPriv group/user/trap host. With `v3.disableV2c` the
+ * named communities (and their v2c trap host) are removed instead of set.
+ * Group precedes user because the user references it.
+ */
 export function snmpLines(g: CiscoIosGlobalArgs): string[] {
   const s = g.snmp!;
+  const v3 = s.v3;
+  const dropV2c = v3?.disableV2c === true;
   const lines: string[] = [];
-  if (s.readOnly) lines.push(`snmp-server community ${s.readOnly} RO`);
-  if (s.readWrite) lines.push(`snmp-server community ${s.readWrite} RW`);
+  if (s.readOnly) {
+    lines.push(
+      dropV2c
+        ? `no snmp-server community ${s.readOnly}`
+        : `snmp-server community ${s.readOnly} RO`,
+    );
+  }
+  if (s.readWrite) {
+    lines.push(
+      dropV2c
+        ? `no snmp-server community ${s.readWrite}`
+        : `snmp-server community ${s.readWrite} RW`,
+    );
+  }
   if (s.location) lines.push(`snmp-server location ${s.location}`);
   if (s.contact) lines.push(`snmp-server contact ${s.contact}`);
+  let traps = false;
   if (s.trapHost && s.readOnly) {
-    lines.push(`snmp-server host ${s.trapHost} version 2c ${s.readOnly}`);
-    lines.push("snmp-server enable traps");
+    if (dropV2c) {
+      lines.push(`no snmp-server host ${s.trapHost} version 2c ${s.readOnly}`);
+    } else {
+      lines.push(`snmp-server host ${s.trapHost} version 2c ${s.readOnly}`);
+      traps = true;
+    }
   }
+  if (v3) {
+    lines.push(
+      `snmp-server group ${v3.group} v3 priv` +
+        (v3.readView ? ` read ${v3.readView}` : ""),
+      `snmp-server user ${v3.user} ${v3.group} v3 auth ${v3.authProtocol} ${v3.authPassword} priv ${v3.privProtocol} ${v3.privPassword}`,
+    );
+    if (v3.trapHost) {
+      lines.push(`snmp-server host ${v3.trapHost} version 3 priv ${v3.user}`);
+      traps = true;
+    }
+  }
+  if (traps) lines.push("snmp-server enable traps");
   return lines;
 }
 
@@ -100,29 +136,61 @@ export function parseShowVersion(text: string): {
   };
 }
 
+/**
+ * `snmp-server host <addr> [vrf <name>] [informs|traps] [version {1|2c|3 …}]
+ * <community-or-user> …`. For v1/v2c (and the version-less v1 form) the token
+ * after the options is the community; for v3 it is a username and is kept.
+ */
+const SNMP_HOST_RE =
+  /(snmp-server host\s+\S+\s+(?:vrf\s+\S+\s+)?(?:(?:informs|traps)\s+)?)(version\s+(?:1|2c|3)(?:\s+(?:auth|noauth|priv))?\s+)?(\S+)/i;
+
 /** Replace community/secret/password/key values on a single config line. */
 export function redactLine(line: string): string {
   return line
     .replace(/(snmp-server community\s+)(\S+)/i, "$1<redacted>")
+    // v1/v2c trap hosts carry the community; v3 hosts carry only a username.
     .replace(
-      /(snmp-server host\s+\S+\s+version\s+\S+\s+)(\S+)/i,
+      SNMP_HOST_RE,
+      (m: string, pre: string, ver: string | undefined, tok: string) =>
+        (ver && /version\s+3/i.test(ver)) || /^version$/i.test(tok)
+          ? m
+          : `${pre}${ver ?? ""}<redacted>`,
+    )
+    // SNMPv3 user lines carry the auth and privacy passwords.
+    .replace(/(snmp-server user\s+\S+\s+\S+\s+v3)\b.*$/i, "$1 <redacted>")
+    // TACACS+/RADIUS shared keys, typed ("key 7 …") or plain ("key Secret").
+    .replace(
+      /(\b(?:tacacs-server|radius-server)\b.*?\bkey\s+)(.+)$/i,
       "$1<redacted>",
     )
+    // HSRP authentication, plaintext ("standby 1 authentication Secret") or
+    // MD5 ("standby 1 authentication md5 key-string 7 …").
+    .replace(/(\bstandby\b.*?\bauthentication\s+)(.+)$/i, "$1<redacted>")
+    // VRRP/GLBP authentication ("vrrp 1 authentication text <key>",
+    // "glbp 1 authentication md5 key-string …").
+    .replace(/(\b(?:vrrp|glbp)\b.*?\bauthentication\s+)(.+)$/i, "$1<redacted>")
+    // key-chain and HSRP key strings, OSPF/BGP/NTP keys, IKE pre-shared keys,
+    // wireless PSKs, server keys: everything after the keyword.
+    .replace(/(\bkey-string\s+)(.+)$/i, "$1<redacted>")
+    .replace(
+      /(\b(?:authentication-key|message-digest-key|server-key|wpa-psk)\s+)(.+)$/i,
+      "$1<redacted>",
+    )
+    .replace(/(\bcrypto isakmp key\s+)(.+)$/i, "$1<redacted>")
+    .replace(/(\bcommunity-map\s+)(\S+)/i, "$1<redacted>")
     // secret/password values can be "type hash" (e.g. "5 $1$..") — redact to EOL.
     .replace(/(\bsecret\s+)(.+)$/i, "$1<redacted>")
     .replace(/(\bpassword\s+)(.+)$/i, "$1<redacted>")
-    .replace(/(\bkey\s+)(\d.*)$/i, "$1<redacted>");
+    // Any other "key <value>" (server-block " key Plain", " key 7 …"), except
+    // the "key chain <name>" header and "crypto key …" commands.
+    .replace(/(?<!crypto )(\bkey\s+)(?!chain\b)(.+)$/i, "$1<redacted>");
 }
 
-/** Strip secret-bearing lines from a running-config before storage. */
+/**
+ * Redact secrets from a running-config (or any device output) before storage.
+ * Every line goes through {@link redactLine}, whose patterns only touch
+ * secret-bearing forms, so no line selector can miss a new form.
+ */
 export function redactConfig(config: string): string {
-  return config
-    .split(/\r?\n/)
-    .map((l) =>
-      /^\s*(snmp-server community|enable (secret|password)|username .* (secret|password)|.*\bpassword\b|key\s+\d)/i
-          .test(l)
-        ? redactLine(l)
-        : l
-    )
-    .join("\n");
+  return config.split(/\r?\n/).map(redactLine).join("\n");
 }
