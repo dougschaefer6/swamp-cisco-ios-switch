@@ -2,10 +2,10 @@
 
 A Swamp extension model for managing a Cisco IOS switch (e.g. Catalyst 2960)
 **over SSH** after it has been bootstrapped at the console. It drives the
-interactive VTY the way an operator would — disable the pager, optionally enter
+interactive VTY the way an operator would (disable the pager, optionally enter
 enable mode, push config, check the device's answer, and `write memory` only
-when every line was accepted — capturing the transcript and parsing device
-facts.
+when every line was accepted), capturing the transcript and parsing device
+facts as it goes.
 
 ## What it does and does not do
 
@@ -18,6 +18,10 @@ over.
 
 ## Methods
 
+The model exposes two read-only methods for capturing state and verifying the
+switch, and three mutating methods that each own one slice of the config
+(secure-access baseline, SNMP and Layer-3 routing).
+
 | Method             | Mutating | Description                                                                                                                                                                         |
 | ------------------ | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `getRunningConfig` | no       | Capture `show running-config` (secrets redacted by default) and `show version`; store the config file plus parsed model/IOS/uptime facts.                                           |
@@ -27,8 +31,8 @@ over.
 | `pushRouting`      | yes      | Apply Layer-3 intent from `globalArguments.routing`: `ip routing`, VLANs/SVIs, a static default route, and access-port assignments. **Dry-run by default.**                         |
 
 Every mutating method defaults to `dryRun=true`, which renders and stores the
-exact IOS lines **without connecting** — useful for review and for testing
-before the switch is reachable. Pass `dryRun=false` to apply.
+exact IOS lines **without connecting**, which is useful for review and for
+testing before the switch is reachable. Pass `dryRun=false` to apply.
 
 > **Behaviour change in 2026.12.14.1:** `applyBaseline` and `pushRouting` used
 > to default to `dryRun=false` and now default to `dryRun=true`, matching
@@ -181,6 +185,10 @@ unreachable. Skip it for an offline dry run with `--skip-check-label live`.
 
 ## Global arguments
 
+Everything the model needs to reach and configure a switch lives in
+`globalArguments`, one definition per switch. Credentials and SNMP secrets are
+marked sensitive and should be vault references rather than literals.
+
 | Key                       | Sensitive | Notes                                                                                                                                                                                                                                                                                                                            |
 | ------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `host`                    |           | Management IP or hostname                                                                                                                                                                                                                                                                                                        |
@@ -196,6 +204,10 @@ unreachable. Skip it for an offline dry run with `--skip-check-label live`.
 | `routing`                 |           | `enabled`, `defaultRouteNextHop`, `vlans[]`, `accessPorts[]`                                                                                                                                                                                                                                                                     |
 
 ### Example definition
+
+This definition puts the pieces together for a single access switch, with
+SNMPv2c and SNMPv3 monitoring, two routed VLANs and their access-port
+assignments, and every secret pulled from a vault.
 
 ```yaml
 type: "@dougschaefer/cisco-ios-switch"
@@ -238,6 +250,10 @@ globalArguments:
 
 ## Usage
 
+A typical run creates the definition, reviews each push as a dry run, applies
+it live once the rendered lines look right, and then verifies the result and
+captures a redacted running-config.
+
 ```bash
 # Create one definition per switch (or commit it as YAML — see above).
 swamp model create "@dougschaefer/cisco-ios-switch" sw-core \
@@ -264,16 +280,22 @@ swamp model method run sw-core getRunningConfig
 
 ## Transport notes
 
-- Shells out to the system `ssh` client (OpenSSH ≥ 8.4) rather than bundling a
-  JS SSH library — swamp bundles extensions with `deno bundle`, which can't
-  resolve `ssh2`'s optional native addons. The login password is handed to `ssh`
-  through a 0600 askpass helper, never on the command line.
-- `legacyAlgorithms` (default on) appends `diffie-hellman-group1/14-sha1`,
-  `ssh-rsa` host keys, and CBC ciphers so old 2960 IOS images negotiate. It
-  appends to — does not replace — modern algorithms. (`ssh-dss` is not offered;
-  current OpenSSH has removed it.)
+The model shells out to the system `ssh` client (OpenSSH ≥ 8.4) rather than
+bundling a JS SSH library, because swamp bundles extensions with `deno bundle`,
+which can't resolve `ssh2`'s optional native addons. The login password is
+handed to `ssh` through a 0600 askpass helper, never on the command line.
+
+`legacyAlgorithms` (default on) appends `diffie-hellman-group1/14-sha1`,
+`ssh-rsa` host keys, and CBC ciphers so old 2960 IOS images negotiate. It
+appends to the modern algorithms rather than replacing them. (`ssh-dss` is not
+offered, as current OpenSSH has removed it.)
 
 ## Security
+
+A switch automation model handles the switch's most sensitive material (the
+login password, the enable secret and the SNMP communities), and it reads back
+config and output that can echo those values. The notes below cover how each of
+those paths is protected and where the protection stops.
 
 - All credentials (`password`, `enableSecret`, SNMP communities) are
   vault-resolved and marked sensitive.
@@ -319,4 +341,4 @@ swamp model method run sw-core getRunningConfig
 
 ## License
 
-MIT — see [LICENSE.txt](LICENSE.txt).
+MIT. See [LICENSE.txt](LICENSE.txt).
